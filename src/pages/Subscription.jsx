@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, Mail, Phone, Users } from "lucide-react";
 import AppShell from "../components/AppShell";
-import { createCustomPlanRequest, getCustomPlanRequest, getOrganizations, getSubscriptionPlans } from "../lib/api";
+import { createCustomPlanRequest, getCustomPlanRequest, getSubscriptionPlans } from "../lib/api";
 import { getAuthToken } from "../lib/session";
 import { usePlan, PLAN } from "../lib/plan";
 import { CUSTOM_PLAN_EVENT } from "../lib/push";
@@ -74,7 +74,6 @@ export default function Subscription() {
   const [notice, setNotice] = useState("");
   const [request, setRequest] = useState(null);
   const [noAccess, setNoAccess] = useState(false);
-  const [orgInfo, setOrgInfo] = useState(null); // { name, role } of the org this page is paying for
   const [form, setForm] = useState({ name: "", phone: "", users: "", message: "" });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
@@ -95,6 +94,12 @@ export default function Subscription() {
       .then((res) => setPlans(toPlanList(res?.data)))
       .catch((err) => setPlansError(err.message || "Couldn't load plans."))
       .finally(() => setPlansLoading(false));
+  }, []);
+
+  // GET /v1/subscriptions/custom-request is only for the Custom plan, so it is
+  // called only while that step is open — never when paying for a normal plan.
+  useEffect(() => {
+    if (step !== "custom") return;
     refresh();
     window.addEventListener(CUSTOM_PLAN_EVENT, refresh);
     window.addEventListener("focus", refresh);
@@ -102,17 +107,7 @@ export default function Subscription() {
       window.removeEventListener(CUSTOM_PLAN_EVENT, refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [refresh]);
-
-  useEffect(() => {
-    if (!organizationId) return;
-    getOrganizations({ token: getAuthToken() })
-      .then((res) => {
-        const row = (res.data || []).find((r) => (r.organizationId || r.organization?.id || r.id) === organizationId);
-        if (row) setOrgInfo({ name: row.organization?.name || row.name, role: row.orgRole?.name || row.role?.name || "" });
-      })
-      .catch(() => {});
-  }, [organizationId]);
+  }, [step, refresh]);
 
   const checkPayment = useCallback(() => {
     const pending = getPendingPayment();
@@ -327,22 +322,12 @@ export default function Subscription() {
         </div>
 
         <div className="sp-foot">
-          {orgInfo && (
-            <p className="sp-note">
-              Plan for: {orgInfo.name}
-              {orgInfo.role ? ` (your role: ${orgInfo.role})` : ""}
-              {orgInfo.role && !/owner/i.test(orgInfo.role) ? ". Switch to an organisation you own to change its plan." : ""}
-            </p>
-          )}
           {notice && <p className="sp-note">{notice}</p>}
           {step === "plans" && (
             <button type="button" className="sp-btn" disabled={!card} onClick={continueFromPlans}>Continue</button>
           )}
-          {step === "duration" && noAccess && (
-            <p className="sp-note">Only the organization owner can change the subscription plan.</p>
-          )}
           {step === "duration" && (
-            <button type="button" className="sp-btn" disabled={!priceId || paying || !organizationId || noAccess} onClick={pay}>
+            <button type="button" className="sp-btn" disabled={!priceId || paying || !organizationId} onClick={pay}>
               {paying ? "Opening Paystack…" : "Continue"}
             </button>
           )}
