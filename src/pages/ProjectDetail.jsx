@@ -10,6 +10,7 @@ import {
   X,
   Search,
   Calendar,
+  FileDown,
 } from "lucide-react";
 
 import AppShell from "../components/AppShell";
@@ -22,11 +23,15 @@ import {
   createTask as apiCreateTask,
   getProjectMembers,
   getAnalyticsOverview,
+  getRoleScopedAnalytics,
   inviteTeamMembers,
   getProjectConversation,
+  sendConversationMessage,
+  deleteProject,
+  exportProjectReport,
 } from "../lib/api";
-import { getAuthToken } from "../lib/session";
-import { connectSocket, emitWithAck } from "../lib/socket";
+import { getAuthToken, getSession } from "../lib/session";
+import { usePlan, canViewAnalyticsDetail, PLAN, UPGRADE_EXPORT } from "../lib/plan";
 import { personName, personImage } from "../lib/people";
 
 const TABS = [
@@ -102,6 +107,8 @@ function toTeamMember(m) {
   return {
     id: m.id, // project-membership record id — used for role changes etc.
     userId: m.user?.id || m.userId || m.id, // organization user id — required by createTask's teamMembers
+    accountIds: [m.user?.userId, m.user?.user?.id, m.user?.id, m.userId].filter(Boolean),
+    email: m.user?.email || m.user?.user?.email || m.email || "",
     name: personName(m),
     role: m.role?.name || m.projectRole?.name || (typeof m.role === "string" ? m.role : "") || "Member",
     avatar: personImage(m) || `https://i.pravatar.cc/64?u=${m.id}`,
@@ -132,6 +139,15 @@ function toAnalytics(payload) {
     })),
   };
 }
+
+const sumOf = (rows, pick) => {
+  const values = rows.map(pick).filter((v) => typeof v === "number");
+  return values.length ? values.reduce((a, b) => a + b, 0) : null;
+};
+const rateOf = (rows) => {
+  const values = rows.map((r) => r.metrics?.checkInRow?.value ?? r.checkInRate).filter((v) => typeof v === "number");
+  return values.length ? `${Math.round(values.reduce((a, b) => a + b, 0) / values.length)}%` : "—";
+};
 
 // ---- gauge geometry helpers (270deg sweep, 90deg gap centered at bottom) ----
 function polarToCartesian(cx, cy, r, angleDeg) {
@@ -233,6 +249,19 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
   const [teamMembers, setTeamMembers] = useState([]);
   const [analytics, setAnalytics] = useState(null);
   const [analyticsError, setAnalyticsError] = useState("");
+  const { plan } = usePlan(organizationId);
+  const [basicRows, setBasicRows] = useState(null);
+  const [upgradeNote, setUpgradeNote] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [isExportOpen, setIsExportOpen] = useState(false);
+  const [exportStart, setExportStart] = useState("");
+  const [exportEnd, setExportEnd] = useState("");
+  const [exportSheets, setExportSheets] = useState([]);
+  const [exportError, setExportError] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const [fetchedProjectName, setFetchedProjectName] = useState(null);
   const displayProjectName = projectName || fetchedProjectName || "Project";
   const [loading, setLoading] = useState(true);
@@ -258,17 +287,11 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
     const load = async () => {
       setLoading(true);
       setError("");
-      setAnalyticsError("");
       try {
-        const [tasksResult, membersResult, analyticsResult, projectResult] = await Promise.all([
+        const [tasksResult, membersResult, projectResult] = await Promise.all([
           getTasks({ projectId, page: 1, limit: 50, taskScope: "all", token }),
           getProjectMembers({ organizationId, projectId, token }).catch((err) => {
             console.error("[ProjectDetail] getProjectMembers failed:", err);
-            return null;
-          }),
-          getAnalyticsOverview({ projectId, page: 1, limit: 20, token }).catch((err) => {
-            console.error("[ProjectDetail] getAnalyticsOverview failed:", err);
-            setAnalyticsError(err.message || "Failed to load analytics.");
             return null;
           }),
           getProject({ projectId, organizationId, token }).catch((err) => {
@@ -279,8 +302,6 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
         console.log("[ProjectDetail] raw task sample:", tasksResult.data?.[0]);
         setTasks((tasksResult.data || []).map(toBoardTask));
         setTeamMembers((membersResult?.data || []).map(toTeamMember));
-        // analyticsResult.data = { overview, data: [weekly cards], pageData }
-        setAnalytics(toAnalytics(analyticsResult?.data));
         if (projectResult?.data?.name) setFetchedProjectName(projectResult.data.name);
         setCheckInTime(projectResult?.data?.checkInTime || null);
       } catch (err) {
@@ -293,6 +314,31 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
 
     load();
   }, [projectId, organizationId]);
+
+  // Analytics by plan: the overview is STANDARD+, BASIC uses GET /v1/projects/analytics.
+  useEffect(() => {
+    if (!projectId || !plan) return;
+    let cancelled = false;
+    const args = { projectId, page: 1, limit: 20, token: getAuthToken() };
+    setAnalytics(null);
+    setBasicRows(null);
+    setAnalyticsError("");
+    const loadBasic = () => getRoleScopedAnalytics(args).then((res) => !cancelled && setBasicRows(res?.data || []));
+    const run =
+      plan === PLAN.BASIC
+        ? loadBasic()
+        : getAnalyticsOverview(args)
+            .then((res) => !cancelled && setAnalytics(toAnalytics(res?.data)))
+            .catch((err) => {
+              if (err.status !== 403) throw err;
+              if (!cancelled) setUpgradeNote(true);
+              return loadBasic();
+            });
+    run.catch((err) => !cancelled && setAnalyticsError(err.message || "Failed to load analytics."));
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, plan]);
 
   // Load the project's group conversation the first time the chat tab opens.
   useEffect(() => {
@@ -346,20 +392,24 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
     };
   }, [loading, projectId, checkInTime]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Posts the check-in to the project's group chat over the socket. The server
-  // adds the user's IN_PROGRESS tasks itself; one check-in per project per day.
+  // Posts the check-in to the project's group chat.
   const submitCheckIn = async ({ blocker, focusTasks }) => {
-    connectSocket({ token: getAuthToken(), organizationId });
-    try {
-      await emitWithAck("checkIn", {
-        projectId,
-        ...(blocker ? { blocker } : {}),
-        focusTasks: focusTasks.map((t) => t.id),
-      });
-    } catch (err) {
-      // Already checked in today (e.g. from another device) — treat as done.
-      if (!/already|once/i.test(err.message || "")) throw err;
-    }
+    const token = getAuthToken();
+    const conv = chat || (await getProjectConversation({ projectId, organizationId, token })).data;
+    const lines = ["Daily check-in"];
+    lines.push(`Blockers: ${blocker || "None"}`);
+    lines.push(`Focusing on: ${focusTasks.map((t) => t.title).join(", ")}`);
+    await sendConversationMessage({
+      conversationId: conv.id,
+      organizationId,
+      content: lines.join("\n"),
+      checkIn: {
+        blocker,
+        focusTaskIds: focusTasks.map((t) => t.id),
+        inProgressTaskIds: checkInTasks.map((t) => t.id),
+      },
+      token,
+    });
     markCheckedInToday(projectId);
     setCheckInOpen(false);
   };
@@ -469,6 +519,84 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
     }
   };
 
+  // ---- project menu: export report / delete project ----
+  const EXPORT_SHEETS = [
+    { label: "Employee Summary", value: "EMPLOYEE_SUMMARY" },
+    { label: "Employee Analysis", value: "EMPLOYEE_ANALYSIS" },
+    { label: "Task Details", value: "TASK_DETAILS" },
+    { label: "Daily Check-Ins", value: "DAILY_CHECK_INS" },
+    ...(plan === PLAN.ADVANCED
+      ? [
+          { label: "Weekly Performance", value: "WEEKLY_PERFORMANCE" },
+          { label: "AI Performance Report", value: "AI_PERFORMANCE_REPORT" },
+          { label: "Activity Log", value: "ACTIVITY_LOG" },
+        ]
+      : []),
+  ];
+  // Only project admins and supervisors may export. If we can't match the user, the backend decides.
+  const me = getSession()?.user;
+  const myMembership = teamMembers.find(
+    (m) => (me?.id && m.accountIds.includes(me.id)) || (me?.email && m.email === me.email)
+  );
+  const roleCanExport = !myMembership || /admin|supervisor/i.test(myMembership.role);
+  const showExport = !!plan && plan !== PLAN.BASIC && roleCanExport;
+  const toggleExportSheet = (value) =>
+    setExportSheets((prev) => (prev.includes(value) ? prev.filter((n) => n !== value) : [...prev, value]));
+  const closeExport = () => {
+    if (exporting) return;
+    setIsExportOpen(false);
+    setExportError("");
+  };
+  const canExport = Boolean(exportStart && exportEnd && exportSheets.length) && !exporting;
+  const submitExport = async () => {
+    if (!canExport) return;
+    if (plan === PLAN.BASIC) return setExportError(UPGRADE_EXPORT);
+    if (exportEnd < exportStart) return setExportError("End date can't be before the start date.");
+    setExportError("");
+    setExporting(true);
+    try {
+      const { blob, filename } = await exportProjectReport({
+        projectId,
+        startDate: `${exportStart}T00:00:00.000Z`,
+        endDate: `${exportEnd}T23:59:59.999Z`,
+        // keep the sheets in the order shown in the UI
+        sheets: EXPORT_SHEETS.map((x) => x.value).filter((v) => exportSheets.includes(v)),
+        token: getAuthToken(),
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setIsExportOpen(false);
+      setExportSheets([]);
+      setExportStart("");
+      setExportEnd("");
+    } catch (err) {
+      setExportError(
+        err.status === 403
+          ? /plan|upgrade|subscri/i.test(err.message) ? UPGRADE_EXPORT : "Only project admins and supervisors can export reports."
+          : err.message || "Couldn't export the report. Please try again."
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+  const confirmDeleteProject = async () => {
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await deleteProject({ projectId, token: getAuthToken() });
+      onBack?.();
+    } catch (err) {
+      setDeleteError(err.message || "Couldn't delete this project.");
+      setDeleting(false);
+    }
+  };
+
   // ---- analytics tab, from GET /v1/projects/analytics/overview ----
   const analyticsProductivity = analytics?.productivity ?? 0;
   // Solid light ring (no progress overlay) to match the design.
@@ -498,6 +626,62 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
         }
         .ci-icon-btn-ghost:hover { background: #f5f6f7; }
         .ci-icon-btn-ghost.danger:hover { background: #fdeeee; color: #e05555; }
+
+        .ci-project-menu-wrap { position: relative; }
+        .ci-project-menu-backdrop { position: fixed; inset: 0; z-index: 20; }
+        .ci-project-menu {
+          position: absolute; top: 36px; right: 0; z-index: 21; min-width: 180px; background: #fff;
+          border: 1px solid #eef0f1; border-radius: 12px; padding: 6px; box-shadow: 0 10px 30px rgba(16,24,32,0.15);
+        }
+        .ci-project-menu button {
+          display: flex; align-items: center; gap: 10px; width: 100%; border: none; background: transparent;
+          padding: 10px 12px; border-radius: 8px; font-size: 13.5px; color: #141b1f; cursor: pointer; text-align: left;
+        }
+        .ci-project-menu button:hover { background: #f5f6f7; }
+        .ci-project-menu button.danger { color: #e05555; }
+        .ci-project-menu button.danger:hover { background: #fdeeee; }
+
+        /* export report sheet (bottom sheet on mobile, centered on desktop) */
+        .ci-export-sheet {
+          width: 100%; max-width: 440px; max-height: 90vh; overflow-y: auto; background: #fff;
+          border-radius: 20px; padding: 24px 24px 28px; box-shadow: 0 20px 50px rgba(16,24,32,0.25);
+        }
+        .ci-export-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+        .ci-export-title { font-size: 20px; font-weight: 500; color: #141b1f; margin: 0; }
+        .ci-export-label { font-size: 14px; font-weight: 500; color: #141b1f; margin: 0 0 12px; }
+        .ci-export-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 24px; }
+        .ci-export-date {
+          position: relative; display: flex; flex-direction: column; gap: 2px; border: 1px solid #dfe3e6;
+          border-radius: 12px; padding: 10px 12px; background: #fff;
+        }
+        .ci-export-date span { font-size: 12.5px; color: #141b1f; }
+        .ci-export-date input {
+          border: none; outline: none; padding: 0; font-size: 13px; color: #141b1f; background: transparent;
+          font-family: inherit; width: 100%; min-width: 0;
+        }
+        .ci-export-date:focus-within { border-color: #0C93CF; }
+        .ci-export-chips { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 28px; }
+        .ci-export-chip {
+          border: 1px solid #0C93CF; color: #0C93CF; background: #fff; border-radius: 999px;
+          padding: 9px 16px; font-size: 13.5px; cursor: pointer; font-family: inherit;
+        }
+        .ci-export-chip.on { background: #0C93CF; color: #fff; }
+        .ci-export-btn {
+          width: 100%; height: 48px; border: none; border-radius: 12px; background: #0C93CF; color: #fff;
+          font-size: 16px; font-weight: 600; cursor: pointer; font-family: inherit;
+        }
+        .ci-export-btn:disabled { background: #cfe6f3; cursor: not-allowed; }
+        .ci-export-error { color: #d64545; font-size: 12.5px; margin: -14px 0 14px; }
+        .ci-delete-text { font-size: 13.5px; color: #3a4247; line-height: 1.5; margin: 0 0 18px; }
+        .ci-delete-actions { display: flex; gap: 10px; }
+        .ci-delete-actions button { flex: 1; height: 44px; border-radius: 12px; font-size: 14px; font-weight: 600; cursor: pointer; font-family: inherit; }
+        .ci-delete-cancel { border: 1px solid #dfe3e6; background: #fff; color: #141b1f; }
+        .ci-delete-confirm { border: none; background: #e05555; color: #fff; }
+        .ci-delete-confirm:disabled { opacity: 0.6; cursor: default; }
+        @media (max-width: 640px) {
+          .ci-modal-overlay.sheet { align-items: flex-end; padding: 0; }
+          .ci-modal-overlay.sheet .ci-export-sheet { max-width: none; border-radius: 24px 24px 0 0; }
+        }
 
         .ci-tabs { display: flex; gap: 32px; border-bottom: 1px solid #eef0f1; margin-bottom: 22px; }
         .ci-tab {
@@ -812,9 +996,49 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
               <button className="ci-icon-btn-ghost" type="button" aria-label="Edit project">
                 <Pencil size={15} />
               </button>
-              <button className="ci-icon-btn-ghost danger" type="button" aria-label="Delete project">
-                <Trash2 size={15} />
-              </button>
+              <div className="ci-project-menu-wrap">
+                <button
+                  className="ci-icon-btn-ghost"
+                  type="button"
+                  aria-label="Project options"
+                  aria-haspopup="menu"
+                  aria-expanded={projectMenuOpen}
+                  onClick={() => setProjectMenuOpen((o) => !o)}
+                >
+                  <MoreVertical size={15} />
+                </button>
+                {projectMenuOpen && (
+                  <>
+                    <div className="ci-project-menu-backdrop" onClick={() => setProjectMenuOpen(false)} />
+                    <div className="ci-project-menu" role="menu">
+                      {showExport && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProjectMenuOpen(false);
+                          setIsExportOpen(true);
+                        }}
+                      >
+                        <FileDown size={15} /> Export report
+                      </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="danger"
+                        onClick={() => {
+                          setProjectMenuOpen(false);
+                          setDeleteError("");
+                          setIsDeleteOpen(true);
+                        }}
+                      >
+                        <Trash2 size={15} /> Delete project
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
@@ -897,6 +1121,25 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
             <div className="ci-analytics">
               {analyticsError && <div className="ci-analytics-error">{analyticsError}</div>}
 
+              {basicRows ? (
+                <>
+                  <div className="ci-analytics-metrics">
+                    {[
+                      ["Tasks completed", tasks.filter((t) => t.status === "Completed").length],
+                      ["Overdue", tasks.filter((t) => t.status !== "Completed" && t.endDate && new Date(t.endDate) < new Date()).length],
+                      ["Check-ins", sumOf(basicRows, (r) => r.metrics?.checkIns?.value ?? r.checkInCount) ?? "—"],
+                      ["Check-in rate", rateOf(basicRows)],
+                    ].map(([label, value]) => (
+                      <div className="ci-analytics-metric" key={label}>
+                        <div className="ci-analytics-metric-value">{value}</div>
+                        <div className="ci-analytics-metric-label">{label}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="ci-analytics-tasknote">Upgrade your plan for weekly analytics, productivity score and report export.</div>
+                </>
+              ) : (
+                <>
               <div className="ci-analytics-overview">
                 <div className="ci-analytics-overview-text">
                   <div className="ci-analytics-overview-title">Analytics Overview</div>
@@ -933,6 +1176,12 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
                 </>
               )}
 
+                </>
+              )}
+
+              {upgradeNote && !canViewAnalyticsDetail(plan) && (
+                <div className="ci-analytics-error">Upgrade your plan to view advanced analytics.</div>
+              )}
               {/* {analyticsEntries.length > 0 && <div className="ci-analytics-section-title">Weekly reports</div>} */}
               <div className="ci-analytics-stats">
                 {analyticsEntries.map((entry, i) => (
@@ -940,7 +1189,14 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
                     type="button"
                     key={entry.id ?? i}
                     className="ci-analytics-stat-card"
-                    onClick={() => onOpenInsight?.(entry.id, projectId)}
+                    onClick={() => {
+                      // Detail (and AI insight) are paid features: BASIC / FREE never hits those endpoints.
+                      if (!canViewAnalyticsDetail(plan)) {
+                        setUpgradeNote(true);
+                        return;
+                      }
+                      onOpenInsight?.(entry.id, projectId);
+                    }}
                   >
                     <span className="ci-analytics-stat-date">{entry.title}</span>
                     <span className="ci-analytics-stat-range">{entry.range}</span>
@@ -949,7 +1205,7 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
                     )}
                   </button>
                 ))}
-                {!loading && !analyticsError && analyticsEntries.length === 0 && (
+                {!loading && !basicRows && !analyticsError && analyticsEntries.length === 0 && (
                   <div className="ci-analytics-empty">No analytics yet for this project.</div>
                 )}
               </div>
@@ -1004,6 +1260,73 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
         >
           <Plus size={24} color="#fff" strokeWidth={2.5} />
         </button>
+      )}
+
+      {isExportOpen && (
+        <div className="ci-modal-overlay sheet" onClick={closeExport}>
+          <div className="ci-export-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="ci-export-header">
+              <h2 className="ci-export-title">Export report</h2>
+              <button className="ci-modal-close" type="button" aria-label="Close" onClick={closeExport}>
+                <X size={15} color="#141b1f" />
+              </button>
+            </div>
+
+            <p className="ci-export-label">Set Time Frame</p>
+            <div className="ci-export-dates">
+              <label className="ci-export-date">
+                <span>Start Date</span>
+                <input type="date" value={exportStart} max={exportEnd || undefined} onChange={(e) => setExportStart(e.target.value)} />
+              </label>
+              <label className="ci-export-date">
+                <span>End Date</span>
+                <input type="date" value={exportEnd} min={exportStart || undefined} onChange={(e) => setExportEnd(e.target.value)} />
+              </label>
+            </div>
+
+            <p className="ci-export-label">Sheet options</p>
+            <div className="ci-export-chips">
+              {EXPORT_SHEETS.map(({ label, value }) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`ci-export-chip${exportSheets.includes(value) ? " on" : ""}`}
+                  aria-pressed={exportSheets.includes(value)}
+                  onClick={() => toggleExportSheet(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {exportError && <div className="ci-export-error">{exportError}</div>}
+            <button className="ci-export-btn" type="button" disabled={!canExport} onClick={submitExport}>
+              {exporting ? "Exporting…" : "Export"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isDeleteOpen && (
+        <div className="ci-modal-overlay" onClick={deleting ? undefined : () => setIsDeleteOpen(false)}>
+          <div className="ci-invite-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="ci-invite-modal-header">
+              <h2 className="ci-invite-modal-title">Delete project?</h2>
+            </div>
+            <p className="ci-delete-text">
+              "{displayProjectName}" and its tasks will be permanently deleted. This can't be undone.
+            </p>
+            {deleteError && <div className="ci-invite-error">{deleteError}</div>}
+            <div className="ci-delete-actions">
+              <button type="button" className="ci-delete-cancel" disabled={deleting} onClick={() => setIsDeleteOpen(false)}>
+                Cancel
+              </button>
+              <button type="button" className="ci-delete-confirm" disabled={deleting} onClick={confirmDeleteProject}>
+                {deleting ? "Deleting…" : "Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {isInviteOpen && (
@@ -1199,4 +1522,4 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
       )}
     </AppShell>
   );
-}
+}

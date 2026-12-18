@@ -13,10 +13,13 @@ import Activities from "./pages/Activities";
 import Dms from "./pages/Dms";
 import Profile from "./pages/Profile";
 import Invite from "./pages/Invite";
-import SubscriptionPlan, { PlanDuration } from "./pages/SubscriptionPlan";
+import CompleteProfile from "./pages/CompleteProfile";
+import Subscription from "./pages/Subscription";
+import ApiKeys from "./pages/ApiKeys";
+import { installPushListeners } from "./lib/push";
 import { getOrganizations, getInvitations } from "./lib/api";
 import { getAuthToken, getSession, pickActiveOrgRow } from "./lib/session";
-import { pendingInvitesFor } from "./pages/Invite";
+import { pendingInvitesFor, invitationRows } from "./pages/Invite";
 
 // After ANY successful sign-in (Google or email/OTP), decide whether this
 // person is a first-timer who still needs onboarding, or an existing user
@@ -25,12 +28,22 @@ import { pendingInvitesFor } from "./pages/Invite";
 // doesn't even document) — no organization yet means onboarding was never
 // completed, regardless of which sign-in method was used.
 async function routeAfterAuth(navigate, token) {
+  // Login response carries requiresProfileCompletion — finish the profile first.
+  if (getSession()?.requiresProfileCompletion) {
+    navigate("/complete-profile");
+    return;
+  }
   // Someone who was invited must see their invitation BEFORE onboarding,
   // otherwise they're pushed into creating their own organization and never
   // get the chance to accept.
+  // They opened an invite link before signing in: take them back to it.
+  if (sessionStorage.getItem("checkin_pending_invite")) {
+    navigate("/invite");
+    return;
+  }
   try {
     const invites = await getInvitations({ token });
-    if (pendingInvitesFor(invites.data || [], getSession()?.user?.email).length > 0) {
+    if (pendingInvitesFor(invitationRows(invites.data), getSession()?.user?.email).length > 0) {
       navigate("/invite");
       return;
     }
@@ -138,6 +151,11 @@ function VerifyOtpRoute() {
   );
 }
 
+function CompleteProfileRoute() {
+  const navigate = useNavigate();
+  return <CompleteProfile onDone={() => routeAfterAuth(navigate, getAuthToken())} />;
+}
+
 function CongratulationsRoute() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -178,7 +196,7 @@ function ProjectDetailRoute() {
         })
       }
       onOpenInsight={(analyticsId) =>
-        navigate(`/project/${projectId}/insight`, { state: { analyticsId, projectId } })
+        navigate(`/project/${projectId}/insight`, { state: { analyticsId, projectId, organizationId } })
       }
     />
   );
@@ -201,9 +219,6 @@ function TaskDetailRoute() {
       task={task}
       onBack={() => navigate(`/project/${projectId}`)}
       onGoHome={() => navigate("/home")}
-      onOpenInsight={(analyticsId) =>
-        navigate(`/project/${projectId}/insight`, { state: { analyticsId, projectId } })
-      }
     />
   );
 }
@@ -213,9 +228,11 @@ function AiInsightRoute() {
   const location = useLocation();
   const { projectId } = useParams();
   const analyticsId = location.state?.analyticsId;
+  const organizationId = location.state?.organizationId;
   return (
     <AiInsight
       analyticsId={analyticsId}
+      organizationId={organizationId}
       projectId={projectId}
       onBack={() => navigate(`/project/${projectId}`)}
       onGoHome={() => navigate("/home")}
@@ -224,6 +241,9 @@ function AiInsightRoute() {
 }
 
 export default function App() {
+  // customPlanRequest pushes -> refresh the request + (after APPROVED) the plan.
+  useEffect(() => installPushListeners(), []);
+
   return (
     <BrowserRouter>
       <Routes>
@@ -236,14 +256,15 @@ export default function App() {
             live inside one route + one component, stepped via switch-case */}
         <Route path="/onboarding" element={<OnboardingFlow />} />
 
+        <Route path="/complete-profile" element={<CompleteProfileRoute />} />
+        <Route path="/subscription" element={<Subscription />} />
+        <Route path="/api-keys" element={<ApiKeys />} />
         <Route path="/congratulations" element={<CongratulationsRoute />} />
 
         <Route path="/home" element={<HomeRoute />} />
         <Route path="/activities" element={<Activities />} />
         <Route path="/invite" element={<Invite />} />
         <Route path="/profile" element={<Profile />} />
-        <Route path="/subscription-plan" element={<SubscriptionPlan />} />
-        <Route path="/subscription-plan/duration" element={<PlanDuration />} />
         <Route path="/dms" element={<Dms />} />
         <Route path="/dms/:conversationId" element={<Dms />} />
         <Route path="/project/:projectId" element={<ProjectDetailRoute />} />

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import AppShell from "../components/AppShell";
-import { getAnalyticsInsight } from "../lib/api";
+import { getProjectAnalyticsDetail, getAnalyticsInsight } from "../lib/api";
+import { usePlan, canViewAnalyticsDetail, canViewAiInsight, PLAN } from "../lib/plan";
 import { getAuthToken } from "../lib/session";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -41,7 +42,8 @@ const statusOf = (status) =>
 
 const pct = (n) => (n === null || n === undefined ? "—" : `${n}%`);
 
-export default function CheckInAiInsight({ analyticsId, projectId, onBack, onGoHome }) {
+export default function CheckInAiInsight({ analyticsId, organizationId, projectId, onBack, onGoHome }) {
+  const { plan, loading: planLoading } = usePlan(organizationId);
   const [insight, setInsight] = useState(null);
   const [loading, setLoading] = useState(Boolean(analyticsId && projectId));
   const [error, setError] = useState("");
@@ -52,15 +54,32 @@ export default function CheckInAiInsight({ analyticsId, projectId, onBack, onGoH
       setInsight(null);
       return undefined;
     }
+    if (planLoading) return undefined;
+    if (!canViewAnalyticsDetail(plan)) {
+      setLoading(false);
+      setInsight(null);
+      return undefined;
+    }
     let cancelled = false;
     setLoading(true);
     setError("");
-    getAnalyticsInsight({ analyticsId, projectId, token: getAuthToken() })
-      .then((res) => {
-        if (!cancelled) setInsight(res?.data || null);
+    const token = getAuthToken();
+    // Standard detail for STANDARD + ADVANCED; AI insight only for ADVANCED / CUSTOM.
+    // `analyticsId` is a project overview ID, so both calls use the /project/ routes.
+    const detailReq = getProjectAnalyticsDetail({ analyticsId, projectId, token });
+    const insightReq = canViewAiInsight(plan) || plan === PLAN.UNKNOWN
+      ? getAnalyticsInsight({ analyticsId, projectId, token }).catch((err) => {
+          console.error("[AiInsight] insight failed:", err);
+          return null; // keep the standard detail visible if only the AI part fails
+        })
+      : Promise.resolve(null);
+    Promise.all([detailReq, insightReq])
+      .then(([detail, ai]) => {
+        if (cancelled) return;
+        setInsight({ ...(detail?.data || {}), ...(ai?.data || {}), hasAi: Boolean(ai?.data) });
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || "Couldn't load this insight.");
+        if (!cancelled) setError(err.status === 403 ? "Upgrade your plan to view analytics details." : err.message || "Couldn't load this analytics detail.");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -68,8 +87,9 @@ export default function CheckInAiInsight({ analyticsId, projectId, onBack, onGoH
     return () => {
       cancelled = true;
     };
-  }, [analyticsId, projectId]);
+  }, [analyticsId, projectId, plan, planLoading]);
 
+  const showAi = canViewAiInsight(plan) || Boolean(insight?.hasAi);
   const metrics = insight?.metrics || {};
   const stats = [
     { id: "productivity", label: "Productivity", value: pct(metrics.productivity?.value) },
@@ -82,7 +102,8 @@ export default function CheckInAiInsight({ analyticsId, projectId, onBack, onGoH
 
   let message = "";
   if (!analyticsId || !projectId) message = "No insight selected. Open one from the Analytics tab of a project.";
-  else if (loading) message = "Loading insight…";
+  else if (planLoading || loading) message = "Loading…";
+  else if (!canViewAnalyticsDetail(plan)) message = "Upgrade to a paid plan to view analytics details.";
   else if (error) message = error;
   else if (!insight) message = "No insight available for this week yet.";
 
@@ -148,7 +169,7 @@ export default function CheckInAiInsight({ analyticsId, projectId, onBack, onGoH
             <ArrowLeft size={16} />
           </button>
         )}
-        <h1 className="ci-insight-title">Ai Insight</h1>
+        <h1 className="ci-insight-title">{showAi ? "Ai Insight" : "Analytics"}</h1>
         <div className="ci-insight-range">{insight?.period?.label || ""}</div>
 
         <div className="ci-insight-stats">
@@ -166,7 +187,7 @@ export default function CheckInAiInsight({ analyticsId, projectId, onBack, onGoH
       ) : (
         <div className="ci-insight-body">
           {insight.remark && <p className="ci-insight-summary">{insight.remark}</p>}
-          {insightNotes.length > 0 && (
+          {showAi && insightNotes.length > 0 && (
             <ul className="ci-insight-notes">
               {insightNotes.map((n, i) => (
                 <li key={i}>{n}</li>
@@ -177,6 +198,8 @@ export default function CheckInAiInsight({ analyticsId, projectId, onBack, onGoH
           <h2 className="ci-insight-section-title">Task analysis</h2>
           <p className="ci-insight-section-text">{insight.taskAnalysis?.summary || "No task analysis available."}</p>
 
+          {showAi && (
+            <>
           <h2 className="ci-insight-section-title">Recommendations</h2>
           {recommendations.length ? (
             <ol className="ci-insight-reco-list">
@@ -194,6 +217,8 @@ export default function CheckInAiInsight({ analyticsId, projectId, onBack, onGoH
             </ol>
           ) : (
             <p className="ci-insight-section-text">No recommendations this week.</p>
+          )}
+            </>
           )}
 
           <h2 className="ci-insight-section-title">Focus Areas</h2>

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Building2 } from "lucide-react";
 import { getInvitations, getInvitation, acceptInvitation, rejectInvitation, getOrganizations } from "../lib/api";
-import { getAuthToken, getSession, setActiveOrgId } from "../lib/session";
+import { getAuthToken, getSession, setActiveOrgId, clearSession } from "../lib/session";
 import { personName } from "../lib/people";
 
 /** Invitations that haven't been accepted/rejected and belong to this email. */
@@ -11,6 +11,12 @@ export function pendingInvitesFor(rows = [], email) {
   return rows.filter(
     (r) => !r.acceptedAt && !r.rejectedAt && (!mine || !r.email || r.email.trim().toLowerCase() === mine)
   );
+}
+
+/** The list may arrive as an array or wrapped, e.g. { invitations: [] }. */
+export function invitationRows(data) {
+  if (Array.isArray(data)) return data;
+  return data?.invitations || data?.items || data?.rows || data?.data || [];
 }
 
 const STYLES = `
@@ -48,6 +54,8 @@ export default function Invite() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState(null);
+  const [notice, setNotice] = useState("");
+  const myEmail = getSession()?.user?.email || "";
 
   useEffect(() => {
     const token = getAuthToken();
@@ -63,15 +71,25 @@ export default function Invite() {
       try {
         const email = getSession()?.user?.email;
         const res = await getInvitations({ token });
-        let list = pendingInvitesFor(res.data || [], email);
+        let list = pendingInvitesFor(invitationRows(res.data), email);
         // Link carried a specific invitation that the list didn't include.
+        // If it can't be shown, say why instead of showing an empty screen.
         if (linkedId && !list.some((i) => i.id === linkedId)) {
+          let why = "";
           try {
             const one = await getInvitation({ invitationId: linkedId, token });
-            list = [...pendingInvitesFor([one.data], email), ...list];
-          } catch {
-            // ignore — fall back to whatever the list returned
+            const inv = one.data?.invitation || one.data;
+            const sentTo = inv?.email?.trim();
+            if (inv?.acceptedAt) why = "This invitation has already been accepted.";
+            else if (inv?.rejectedAt) why = "This invitation was already declined.";
+            else if (sentTo && email && sentTo.toLowerCase() !== email.trim().toLowerCase())
+              why = `This invitation was sent to ${sentTo}, but you're signed in as ${email}.`;
+            else if (inv?.id) list = [inv, ...list];
+          } catch (err) {
+            why = `Couldn't open this invitation: ${err.message}`;
           }
+          if (why) sessionStorage.removeItem("checkin_pending_invite");
+          if (!cancelled) setNotice(why);
         }
         if (!cancelled) setInvites(list);
       } catch (err) {
@@ -85,7 +103,15 @@ export default function Invite() {
     };
   }, [linkedId, navigate]);
 
+  const switchAccount = () => {
+    if (linkedId) sessionStorage.setItem("checkin_pending_invite", linkedId);
+    clearSession();
+    setActiveOrgId(null);
+    navigate("/", { replace: true });
+  };
+
   const goOn = async () => {
+    sessionStorage.removeItem("checkin_pending_invite");
     try {
       const orgs = await getOrganizations({ token: getAuthToken() });
       navigate((orgs.data || []).length ? "/home" : "/onboarding", { replace: true });
@@ -133,11 +159,15 @@ export default function Invite() {
 
         {loading && <div className="ci-inv-state">Loading invitations…</div>}
         {error && <div className="ci-inv-error">{error}</div>}
+        {!loading && notice && <div className="ci-inv-error">{notice}</div>}
         {!loading && !error && invites.length === 0 && (
           <div className="ci-inv-state">
-            No pending invitations.
+            No pending invitations{myEmail ? ` for ${myEmail}` : ""}.
             <div style={{ marginTop: 10 }}>
               <button type="button" className="ci-inv-link" onClick={goOn}>Continue</button>
+            </div>
+            <div style={{ marginTop: 10 }}>
+              <button type="button" className="ci-inv-link" onClick={switchAccount}>Sign in with a different account</button>
             </div>
           </div>
         )}

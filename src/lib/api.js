@@ -19,7 +19,7 @@ async function request(path, { method = "GET", body, token } = {}) {
     console.error(`[api] ${method} ${path} network error:`, networkErr);
     throw new Error("Network error. Please check your connection and try again.");
   }
-   
+
   let data = null;
   try {
     data = await res.json();
@@ -27,7 +27,7 @@ async function request(path, { method = "GET", body, token } = {}) {
     // no JSON body
   }
 
-  console.log(`[api] ${method} ${path} response:`, data, JSON.stringify(data));
+  if (!path.startsWith("/v1/api-keys")) console.log(`[api] ${method} ${path} response:`, data, JSON.stringify(data));
 
   if (!res.ok || data?.status === "error") {
     const details = Array.isArray(data?.errors)
@@ -676,37 +676,169 @@ export function getAnalyticsOverview({ projectId, page = 1, limit = 20, date, to
 }
 
 /**
- * GET /v1/projects/analytics/{analyticsId}/insight?projectId=...
- * Screen-ready AI Insight detail for one weekly project analytics summary.
+ * GET /v1/projects/analytics/project/{analyticsId}?projectId=...
+ * Standard project analytics detail. Use ONLY with an analytics ID that came
+ * from GET /v1/projects/analytics/overview (a project weekly analytics ID).
+ * Plans: STANDARD, ADVANCED / CUSTOM. Not available on BASIC / FREE.
  *
  * @param {Object} params
- * @param {string} params.analyticsId - a ProjectWeeklyAnalytics ID
+ * @param {string} params.analyticsId - project overview analytics ID
  * @param {string} params.projectId
  * @param {string} params.token - auth token
  * @returns {Promise<{status: string, data: object, message: string}>}
  */
-export function getAnalyticsInsight({ analyticsId, projectId, token }) {
-  return request(`/v1/projects/analytics/${encodeURIComponent(analyticsId)}/insight?projectId=${encodeURIComponent(projectId)}`, {
+export function getProjectAnalyticsDetail({ analyticsId, projectId, token }) {
+  return request(`/v1/projects/analytics/project/${encodeURIComponent(analyticsId)}?projectId=${encodeURIComponent(projectId)}`, {
     method: "GET",
     token,
   });
 }
 
 /**
- * GET /v1/projects/analytics/{analyticsId}?projectId=...
- * One role-scoped task analytics row.
+ * GET /v1/projects/analytics/task/{analyticsId}?projectId=...
+ * Standard task analytics detail. Use ONLY with an analytics ID that came
+ * from GET /v1/projects/analytics (a task analytics ID).
+ * Plans: STANDARD, ADVANCED / CUSTOM. Not available on BASIC / FREE.
  *
  * @param {Object} params
- * @param {string} params.analyticsId
+ * @param {string} params.analyticsId - task analytics ID
  * @param {string} params.projectId
  * @param {string} params.token - auth token
  * @returns {Promise<{status: string, data: object, message: string}>}
  */
-export function getAnalyticsById({ analyticsId, projectId, token }) {
-  return request(`/v1/projects/analytics/${encodeURIComponent(analyticsId)}?projectId=${encodeURIComponent(projectId)}`, {
+export function getTaskAnalyticsDetail({ analyticsId, projectId, token }) {
+  return request(`/v1/projects/analytics/task/${encodeURIComponent(analyticsId)}?projectId=${encodeURIComponent(projectId)}`, {
     method: "GET",
     token,
   });
+}
+
+/**
+ * GET /v1/projects/analytics/project/{analyticsId}/insight?projectId=...
+ * Advanced AI project insight (AI insights + recommendations).
+ * ADVANCED / CUSTOM ONLY — never call this for STANDARD or BASIC users.
+ * Use ONLY with a project overview analytics ID.
+ *
+ * @param {Object} params
+ * @param {string} params.analyticsId - project overview analytics ID
+ * @param {string} params.projectId
+ * @param {string} params.token - auth token
+ * @returns {Promise<{status: string, data: object, message: string}>}
+ */
+export function getAnalyticsInsight({ analyticsId, projectId, token }) {
+  return request(`/v1/projects/analytics/project/${encodeURIComponent(analyticsId)}/insight?projectId=${encodeURIComponent(projectId)}`, {
+    method: "GET",
+    token,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Project report export
+// ---------------------------------------------------------------------------
+
+const PROJECT_EXPORT_PATH = "/v1/projects/reports/export";
+
+/**
+ * POST {PROJECT_EXPORT_PATH}?projectId=...
+ * Exports a project report as an Excel workbook. Admins get project-wide data,
+ * supervisors get data scoped to tasks they supervise. Only the selected sheets
+ * are included. Returns the file as a Blob plus the server's filename.
+ *
+ * @param {Object} params
+ * @param {string} params.projectId
+ * @param {string} params.startDate - ISO date-time, e.g. "2026-09-07T00:00:00.000Z"
+ * @param {string} params.endDate - ISO date-time, e.g. "2026-09-14T23:59:59.999Z"
+ * @param {string[]} params.sheets
+ * @param {string} params.token - auth token
+ * @returns {Promise<{blob: Blob, filename: string}>}
+ */
+export async function exportProjectReport({ projectId, startDate, endDate, sheets, token }) {
+  const path = `${PROJECT_EXPORT_PATH}?projectId=${encodeURIComponent(projectId)}`;
+  let res;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ startDate, endDate, sheets }),
+    });
+  } catch (networkErr) {
+    console.error("[api] export network error:", networkErr);
+    throw new Error("Network error. Please check your connection and try again.");
+  }
+
+  if (!res.ok) {
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      // no JSON body
+    }
+    const details = Array.isArray(data?.errors) ? data.errors.map((e) => e.message || JSON.stringify(e)).join("; ") : null;
+    const err = new Error([data?.message, details].filter(Boolean).join(" — ") || `Export failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+
+  const disposition = res.headers.get("Content-Disposition") || "";
+  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
+  const filename = match ? decodeURIComponent(match[1]) : "project-report.xlsx";
+  return { blob: await res.blob(), filename };
+}
+
+// ---------------------------------------------------------------------------
+// Subscriptions: plans
+// ---------------------------------------------------------------------------
+
+/**
+ * GET /v1/subscriptions/plans
+ * Loads the available subscription plans.
+ *
+ * @param {Object} params
+ * @param {string} params.token - auth token
+ * @returns {Promise<{status: string, data: object[], message: string}>}
+ */
+export function getSubscriptionPlans({ token }) {
+  return request("/v1/subscriptions/plans", { method: "GET", token });
+}
+
+// ---------------------------------------------------------------------------
+// Subscriptions: Custom plan
+// ---------------------------------------------------------------------------
+
+/**
+ * POST /v1/subscriptions/custom-contact
+ * Submits a Custom-plan request. Do NOT send organizationId — the backend
+ * uses the user's active organization.
+ *
+ * @param {Object} params
+ * @param {string} params.contactName
+ * @param {string} params.phoneNumber - e.g. "+2348012345678"
+ * @param {number} params.expectedUsers
+ * @param {string} [params.message]
+ * @param {string} params.token - auth token
+ * @returns {Promise<{status: string, data: object, message: string}>}
+ */
+export function createCustomPlanRequest({ contactName, phoneNumber, expectedUsers, message, token }) {
+  const body = { contactName, phoneNumber, expectedUsers };
+  if (message) body.message = message;
+  return request("/v1/subscriptions/custom-contact", { method: "POST", body, token });
+}
+
+/**
+ * GET /v1/subscriptions/custom-request
+ * Latest Custom-plan request for the active organization. `data` is null when
+ * none exists. status: PENDING | CONTACTED | APPROVED | REJECTED.
+ *
+ * @param {Object} params
+ * @param {string} params.token - auth token
+ * @returns {Promise<{status: string, data: object|null, message: string}>}
+ */
+export function getCustomPlanRequest({ token }) {
+  return request("/v1/subscriptions/custom-request", { method: "GET", token });
 }
 
 // ---------------------------------------------------------------------------
@@ -944,4 +1076,47 @@ export function acceptInvitation({ id, token }) {
 /** POST /v1/organization/team/invitation/reject — { id } */
 export function rejectInvitation({ id, token }) {
   return request("/v1/organization/team/invitation/reject", { method: "POST", body: { id }, token });
+}
+// ---------------------------------------------------------------------------
+// Active subscription (needs MANAGE_SUBSCRIPTION) and organization API keys
+// ---------------------------------------------------------------------------
+
+const orgParam = (organizationId) => `organizationId=${encodeURIComponent(organizationId)}`;
+
+export function getActiveSubscription({ organizationId, token }) {
+  return request(`/v1/subscriptions/active?${orgParam(organizationId)}`, { token });
+}
+
+export function getApiKeys({ organizationId, token }) {
+  return request(`/v1/api-keys?${orgParam(organizationId)}`, { token });
+}
+
+export function createApiKey({ organizationId, name, scopes, token }) {
+  const body = scopes?.length ? { name, scopes } : { name };
+  return request(`/v1/api-keys?${orgParam(organizationId)}`, { method: "POST", body, token });
+}
+
+export function getApiKeyAuditLogs({ organizationId, token }) {
+  return request(`/v1/api-keys/audit-logs?${orgParam(organizationId)}`, { token });
+}
+
+export function deleteApiKey({ id, organizationId, token }) {
+  return request(`/v1/api-keys/${encodeURIComponent(id)}?${orgParam(organizationId)}`, { method: "DELETE", token });
+}
+
+// Paystack checkout (needs MANAGE_SUBSCRIPTION). Send planId, never planPricingId.
+export function startCheckout({ organizationId, planId, interval, callbackUrl, token }) {
+  return request(`/v1/subscriptions?${orgParam(organizationId)}`, {
+    method: "POST",
+    body: { planId, interval, callbackUrl },
+    token,
+  });
+}
+
+export function verifyPaystackPayment({ organizationId, reference, token }) {
+  return request(`/v1/subscriptions/paystack/verify?${orgParam(organizationId)}`, {
+    method: "POST",
+    body: { reference },
+    token,
+  });
 }
