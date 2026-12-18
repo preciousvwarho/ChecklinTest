@@ -128,7 +128,14 @@ export default function Subscription() {
         interval: isYearly(price.interval) ? "YEARLY" : "MONTHLY",
       });
     } catch (err) {
-      setNotice(err.status === 403 ? "You don't have permission to manage this organization's subscription." : err.message);
+      console.error("[Subscription] checkout failed:", err);
+      setNotice(
+        err.status === 403
+          ? "You don't have permission to manage this organization's subscription."
+          : err.status >= 500
+          ? "The payment service had a problem starting checkout. Please try again in a moment."
+          : err.message
+      );
       setPaying(false);
     }
   };
@@ -313,8 +320,11 @@ export default function Subscription() {
           {step === "plans" && (
             <button type="button" className="sp-btn" disabled={!card} onClick={continueFromPlans}>Continue</button>
           )}
+          {step === "duration" && noAccess && (
+            <p className="sp-note">Only the organization owner can change the subscription plan.</p>
+          )}
           {step === "duration" && (
-            <button type="button" className="sp-btn" disabled={!priceId || paying || !organizationId} onClick={pay}>
+            <button type="button" className="sp-btn" disabled={!priceId || paying || !organizationId || noAccess} onClick={pay}>
               {paying ? "Opening Paystack…" : "Continue"}
             </button>
           )}
