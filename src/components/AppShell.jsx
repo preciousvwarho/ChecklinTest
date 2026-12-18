@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { X, MoreVertical, Home, MessageCircle, Activity, Pencil, Plus, Menu } from "lucide-react";
-import { getOrganizations, getCurrentUser } from "../lib/api";
+import { X, MoreVertical, Home, MessageCircle, Activity, Pencil, Plus, Menu, Trash2 } from "lucide-react";
+import { getOrganizations, getCurrentUser, deleteOrganization } from "../lib/api";
 import { getAuthToken, getSession, saveSession, getActiveOrgId, setActiveOrgId } from "../lib/session";
 
 export const CloudPinLogo = ({ size = 26 }) => (
@@ -21,7 +21,8 @@ function toOrgRow(o) {
   return {
     id: o.organizationId || o.organization?.id || o.id,
     name: o.organization?.name || o.name || "Unnamed Organisation",
-    subtitle: o.role?.name || o.role || o.organization?.plan || "Member",
+    subtitle: o.orgRole?.name || o.role?.name || (typeof o.role === "string" ? o.role : "") || o.organization?.plan || "Member",
+    isOwner: /owner/i.test(o.orgRole?.slug || o.orgRole?.name || o.role?.name || (typeof o.role === "string" ? o.role : "")),
   };
 }
 
@@ -57,6 +58,11 @@ const NAV_ROUTES = { home: "/home", dms: "/dms", activity: "/activities" };
 export default function AppShell({ activeNavId, onNavChange, children, modal }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [organizations, setOrganizations] = useState([]);
+  const [menuOrgId, setMenuOrgId] = useState(null); // org whose 3-dot menu is open
+  const [orgToDelete, setOrgToDelete] = useState(null);
+  const [deleteName, setDeleteName] = useState("");
+  const [deletingOrg, setDeletingOrg] = useState(false);
+  const [deleteOrgError, setDeleteOrgError] = useState("");
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -83,6 +89,48 @@ export default function AppShell({ activeNavId, onNavChange, children, modal }) 
     // New location.key remounts Home, which reloads projects for this org.
     navigate("/home", { state: { switchedAt: Date.now() } });
   };
+
+  // DELETE /v1/organization/{id} with { name } — the API wants the exact org name.
+  const confirmDeleteOrg = async () => {
+    if (!orgToDelete || deletingOrg) return;
+    setDeletingOrg(true);
+    setDeleteOrgError("");
+    try {
+      await deleteOrganization({ organizationId: orgToDelete.id, name: orgToDelete.name, token: getAuthToken() });
+      if (getActiveOrgId() === orgToDelete.id) setActiveOrgId(null);
+      setOrganizations((prev) => prev.filter((o) => o.id !== orgToDelete.id));
+      setOrgToDelete(null);
+      setSidebarOpen(false);
+      // Fresh location.key remounts Home; with no org left it falls to onboarding.
+      navigate("/home", { replace: true, state: { switchedAt: Date.now() } });
+    } catch (err) {
+      setDeleteOrgError(err.message || "Couldn't delete the organisation.");
+    } finally {
+      setDeletingOrg(false);
+    }
+  };
+
+  const orgMenu = (org) =>
+    menuOrgId === org.id && (
+      <div className="ci-org-menu" onClick={(e) => e.stopPropagation()}>
+        {org.isOwner ? (
+          <button
+            type="button"
+            className="ci-org-menu-item danger"
+            onClick={() => {
+              setMenuOrgId(null);
+              setDeleteName("");
+              setDeleteOrgError("");
+              setOrgToDelete(org);
+            }}
+          >
+            <Trash2 size={13} /> Delete organisation
+          </button>
+        ) : (
+          <div className="ci-org-menu-note">Only the owner can delete this organisation.</div>
+        )}
+      </div>
+    );
 
   const [user, setUser] = useState(() => getSession()?.user || {});
   const [avatarBroken, setAvatarBroken] = useState(false);
@@ -164,6 +212,25 @@ export default function AppShell({ activeNavId, onNavChange, children, modal }) 
         .ci-org-row-inner { display: flex; align-items: center; justify-content: space-between; }
         .ci-org-name { color: #fff; font-size: 13px; font-weight: 600; }
         .ci-org-subtitle { color: rgba(255,255,255,0.7); font-size: 11px; margin-top: 2px; }
+        .ci-org-dots { display: flex; align-items: center; justify-content: center; background: none; border: none; padding: 4px; border-radius: 6px; cursor: pointer; flex-shrink: 0; }
+        .ci-org-dots:hover { background: rgba(255,255,255,0.15); }
+        .ci-org-menu { margin-top: 8px; background: #fff; border-radius: 10px; padding: 4px; box-shadow: 0 6px 18px rgba(10,16,20,0.18); }
+        .ci-org-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; border: none; background: none; padding: 9px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 600; cursor: pointer; font-family: inherit; text-align: left; }
+        .ci-org-menu-item.danger { color: #d64545; }
+        .ci-org-menu-item:hover { background: #fdecec; }
+        .ci-org-menu-note { padding: 9px 10px; font-size: 12px; color: #6b7680; }
+        .ci-del-overlay { position: fixed; inset: 0; background: rgba(10,16,20,0.5); z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; }
+        .ci-del-modal { width: 100%; max-width: 400px; background: #fff; border-radius: 16px; padding: 22px; }
+        .ci-del-title { margin: 0 0 8px; font-size: 17px; font-weight: 800; color: #141b1f; }
+        .ci-del-text { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: #4a565d; }
+        .ci-del-input { width: 100%; border: 1px solid #dfe3e6; border-radius: 10px; padding: 11px 12px; font-size: 13.5px; font-family: inherit; outline: none; }
+        .ci-del-input:focus { border-color: #d64545; }
+        .ci-del-error { margin-top: 10px; font-size: 12.5px; color: #d64545; }
+        .ci-del-actions { display: flex; gap: 10px; margin-top: 16px; }
+        .ci-del-actions button { flex: 1; border-radius: 999px; padding: 11px; font-size: 13px; font-weight: 700; cursor: pointer; font-family: inherit; }
+        .ci-del-cancel { border: 1px solid #dfe3e6; background: #fff; color: #4a565d; }
+        .ci-del-confirm { border: none; background: #d64545; color: #fff; }
+        .ci-del-actions button:disabled { opacity: 0.5; cursor: not-allowed; }
 
         .ci-sidebar-panel { background: #ffffff; padding: 18px 16px 20px; flex-shrink: 0; }
         .ci-nav-list { display: flex; flex-direction: column; gap: 2px; margin-bottom: 14px; }
@@ -227,8 +294,18 @@ export default function AppShell({ activeNavId, onNavChange, children, modal }) 
           </div>
 
           <div className="ci-active-org-row">
-            <div className="ci-active-org-name">{activeOrg?.name || "No organisation yet"}</div>
-            <div className="ci-active-org-subtitle">{activeOrg?.subtitle || ""}</div>
+            <div className="ci-org-row-inner">
+              <div>
+                <div className="ci-active-org-name">{activeOrg?.name || "No organisation yet"}</div>
+                <div className="ci-active-org-subtitle">{activeOrg?.subtitle || ""}</div>
+              </div>
+              {activeOrg && (
+                <button type="button" className="ci-org-dots" aria-label="Organisation options" onClick={() => setMenuOrgId(menuOrgId === activeOrg.id ? null : activeOrg.id)}>
+                  <MoreVertical size={16} color="rgba(255,255,255,0.85)" />
+                </button>
+              )}
+            </div>
+            {activeOrg && orgMenu(activeOrg)}
           </div>
 
           {otherOrgs.length > 0 && (
@@ -241,8 +318,19 @@ export default function AppShell({ activeNavId, onNavChange, children, modal }) 
                       <div className="ci-org-name">{org.name}</div>
                       <div className="ci-org-subtitle">{org.subtitle}</div>
                     </div>
-                    <MoreVertical size={16} color="rgba(255,255,255,0.7)" />
+                    <button
+                      type="button"
+                      className="ci-org-dots"
+                      aria-label="Organisation options"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuOrgId(menuOrgId === org.id ? null : org.id);
+                      }}
+                    >
+                      <MoreVertical size={16} color="rgba(255,255,255,0.7)" />
+                    </button>
                   </div>
+                  {orgMenu(org)}
                 </div>
               ))}
             </>
@@ -305,6 +393,39 @@ export default function AppShell({ activeNavId, onNavChange, children, modal }) 
       </div>
 
       <main className="ci-main">{children}</main>
+
+      {orgToDelete && (
+        <div className="ci-del-overlay" onClick={deletingOrg ? undefined : () => setOrgToDelete(null)}>
+          <div className="ci-del-modal" onClick={(e) => e.stopPropagation()}>
+            <h2 className="ci-del-title">Delete organisation?</h2>
+            <p className="ci-del-text">
+              "{orgToDelete.name}", its projects, tasks and members will be permanently deleted. This can't be undone.
+              Type the organisation name to confirm.
+            </p>
+            <input
+              className="ci-del-input"
+              value={deleteName}
+              onChange={(e) => setDeleteName(e.target.value)}
+              placeholder={orgToDelete.name}
+              autoFocus
+            />
+            {deleteOrgError && <div className="ci-del-error">{deleteOrgError}</div>}
+            <div className="ci-del-actions">
+              <button type="button" className="ci-del-cancel" disabled={deletingOrg} onClick={() => setOrgToDelete(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="ci-del-confirm"
+                disabled={deletingOrg || deleteName.trim() !== orgToDelete.name.trim()}
+                onClick={confirmDeleteOrg}
+              >
+                {deletingOrg ? "Deleting…" : "Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {modal}
     </div>

@@ -13,6 +13,7 @@ import {
   FileDown,
 } from "lucide-react";
 
+import OrgMemberPicker from "../components/OrgMemberPicker";
 import AppShell from "../components/AppShell";
 import ChatThread from "../components/ChatThread";
 import DailyCheckInModal from "../components/DailyCheckInModal";
@@ -22,6 +23,7 @@ import {
   getTasks,
   createTask as apiCreateTask,
   getProjectMembers,
+  addProjectMembers,
   getAnalyticsOverview,
   getRoleScopedAnalytics,
   inviteTeamMembers,
@@ -242,6 +244,8 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
   const [invitingTeam, setInvitingTeam] = useState(false);
   const [inviteError, setInviteError] = useState("");
   const [inviteSentTo, setInviteSentTo] = useState([]);
+  const [pickedOrgMembers, setPickedOrgMembers] = useState([]);
+  const [addingOrgMembers, setAddingOrgMembers] = useState(false);
   const [chat, setChat] = useState(null); // project group conversation (id + participants)
   const [chatError, setChatError] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
@@ -473,13 +477,14 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
     }
   };
 
-  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const EMAIL_RE = /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/;
 
   const openInvite = () => {
     setInviteEmailInput("");
     setInviteEmails([]);
     setInviteError("");
     setInviteSentTo([]);
+    setPickedOrgMembers([]);
     setIsInviteOpen(true);
   };
 
@@ -502,15 +507,44 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
   // POST /v1/organization/team/invitation — invites people to the
   // organization by email (there's no endpoint to search/list existing
   // org members to add directly, so email invite is the real "add member" flow).
+  // POST /v1/projects/members — add existing organisation members to this project.
+  const addOrgMembersToProject = async () => {
+    if (!pickedOrgMembers.length || addingOrgMembers) return;
+    const token = getAuthToken();
+    setAddingOrgMembers(true);
+    setInviteError("");
+    try {
+      await addProjectMembers({ organizationId, projectId, teamMembers: pickedOrgMembers, token });
+      const res = await getProjectMembers({ organizationId, projectId, token });
+      setTeamMembers((res?.data || []).map(toTeamMember));
+      setPickedOrgMembers([]);
+      setIsInviteOpen(false);
+    } catch (err) {
+      console.error("[ProjectDetail] addProjectMembers failed:", err);
+      setInviteError(err.message || "Couldn't add the selected members.");
+    } finally {
+      setAddingOrgMembers(false);
+    }
+  };
+
   const sendInvites = async () => {
-    if (inviteEmails.length === 0 || invitingTeam) return;
+    if (invitingTeam) return;
+    // Include an address that was typed but not yet added with "Add".
+    const typed = inviteEmailInput.trim();
+    if (typed && !EMAIL_RE.test(typed)) {
+      setInviteError(`"${typed}" doesn't look like a valid email.`);
+      return;
+    }
+    const toSend = typed ? [...new Set([...inviteEmails, typed])] : inviteEmails;
+    if (toSend.length === 0) return;
     const token = getAuthToken();
     setInvitingTeam(true);
     setInviteError("");
     try {
-      const result = await inviteTeamMembers({ organizationId, emails: inviteEmails, token });
-      setInviteSentTo(result.data?.invitationSentTo || inviteEmails);
+      const result = await inviteTeamMembers({ organizationId, emails: toSend, token });
+      setInviteSentTo(result.data?.invitationSentTo || toSend);
       setInviteEmails([]);
+      setInviteEmailInput("");
     } catch (err) {
       console.error("[ProjectDetail] inviteTeamMembers failed:", err);
       setInviteError(err.message || "Failed to send invites.");
@@ -1344,6 +1378,29 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
               </button>
             </div>
 
+            <div className="ci-field-label" style={{ margin: "4px 0 8px" }}>From your organisation</div>
+            <OrgMemberPicker
+              organizationId={organizationId}
+              selected={pickedOrgMembers}
+              onChange={setPickedOrgMembers}
+              excludeUserIds={teamMembers.flatMap((m) => [m.userId, ...(m.accountIds || [])])}
+            />
+            <button
+              className="ci-task-modal-create-btn"
+              type="button"
+              disabled={!pickedOrgMembers.length || addingOrgMembers}
+              style={{
+                margin: "10px 0 18px",
+                background: pickedOrgMembers.length ? "#0C93CF" : "#eceef0",
+                color: pickedOrgMembers.length ? "#fff" : "#8a97a0",
+                cursor: pickedOrgMembers.length && !addingOrgMembers ? "pointer" : "not-allowed",
+              }}
+              onClick={addOrgMembersToProject}
+            >
+              {addingOrgMembers ? "Adding…" : "Add to project"}
+            </button>
+
+            <div className="ci-field-label" style={{ margin: "0 0 8px" }}>Or invite by email</div>
             <div className="ci-coworker-search">
               <Search size={15} color="#8a97a0" />
               <input

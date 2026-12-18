@@ -22,7 +22,7 @@ function OnboardingHeader({ step, totalSteps, onBack }) {
   );
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_RE = /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/;
 
 // Follows CheckInInviteTeam (the method-select step). Collects one or more
 // teammate emails as chips, then sends the invites.

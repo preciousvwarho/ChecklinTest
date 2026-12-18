@@ -251,7 +251,9 @@ export default function Profile() {
     { icon: RefreshCcwDot, label: "Subscription Plan", to: "/subscription" },
   ];
 
-  const isAdmin = !roleName || /admin/i.test(roleName);
+  // Only a confirmed admin/owner sees admin items. If the role is unknown
+  // (still loading or not returned) they stay hidden rather than leak to invitees.
+  const isAdmin = /admin|owner/i.test(roleName);
 
   return (
     <AppShell>
@@ -274,7 +276,7 @@ export default function Profile() {
           </label>
           {photoError && <div className="ci-pf-error" style={{ marginTop: 6 }}>{photoError}</div>}
           <div className="ci-pf-name">{fullName}</div>
-          <div className="ci-pf-role">{roleName || "Administrator"}</div>
+          <div className="ci-pf-role">{roleName || "Member"}</div>
           <button type="button" className="ci-pf-edit" onClick={() => setEditing(true)}>Edit Profile</button>
         </div>
 

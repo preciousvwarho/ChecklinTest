@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { X, Plus, Search, Calendar } from "lucide-react";
 import AppShell from "../components/AppShell";
-import { getOrganizations, getProjects, getProjectMembers, createProject as apiCreateProject } from "../lib/api";
+import { getOrganizations, getProjects, getProjectMembers, addProjectMembers, createProject as apiCreateProject } from "../lib/api";
+import OrgMemberPicker from "../components/OrgMemberPicker";
 import { personImage, personName } from "../lib/people";
 import { getAuthToken, pickActiveOrgRow } from "../lib/session";
 
@@ -63,6 +64,7 @@ export default function CheckInHome({ onOpenProject }) {
   const [description, setDescription] = useState("");
   const [checkinDate, setCheckinDate] = useState(todayDateString());
   const [creating, setCreating] = useState(false);
+  const [pickedMembers, setPickedMembers] = useState([]);
   const canCreate = projectName.trim().length > 0;
 
   // Maps a project as returned by the API into the shape this screen's
@@ -129,6 +131,7 @@ export default function CheckInHome({ onOpenProject }) {
     setProjectName("");
     setDescription("");
     setCheckinDate(todayDateString());
+    setPickedMembers([]);
     setIsCreateOpen(true);
   };
 
@@ -161,7 +164,31 @@ export default function CheckInHome({ onOpenProject }) {
       });
       console.log("[Home] createProject response:", result);
 
-      setProjects((prev) => [...prev, toCardProject(result.data)]);
+      const card = { ...toCardProject(result.data), organizationId };
+      setProjects((prev) => [...prev, card]);
+
+      // Add the people picked in the form to the new project's team.
+      let addFailed = "";
+      if (pickedMembers.length && result.data?.id) {
+        try {
+          await addProjectMembers({ organizationId, projectId: result.data.id, teamMembers: pickedMembers, token });
+        } catch (err) {
+          console.error("[Home] addProjectMembers failed:", err);
+          addFailed = err.message || "Couldn't add the selected members.";
+        }
+      }
+      if (result.data?.id) {
+        try {
+          const res = await getProjectMembers({ organizationId, projectId: result.data.id, token });
+          const members = (res?.data || []).map(toStackMember);
+          setProjects((prev) => prev.map((x) => (x.id === card.id ? { ...x, members } : x)));
+        } catch {
+          // card just shows no avatars until the next load
+        }
+      }
+      if (addFailed) {
+        setError(`Project created, but members weren't added: ${addFailed}`);
+      }
       setIsCreateOpen(false);
     } catch (err) {
       console.error("[Home] failed to create project:", err);
@@ -361,6 +388,11 @@ export default function CheckInHome({ onOpenProject }) {
                   />
                 </div>
               </div>
+            </div>
+
+            <div className="ci-field">
+              <label className="ci-field-label">Team members</label>
+              <OrgMemberPicker organizationId={organizationId} selected={pickedMembers} onChange={setPickedMembers} />
             </div>
 
             <button

@@ -203,7 +203,14 @@ export function getOrganizations({ token }) {
  */
 const APP_URL = (import.meta.env.VITE_APP_URL || window.location.origin).replace(/\/$/, "");
 
+// Same strictness as the API's own check (needs a 2+ letter TLD, no stray dots).
+const STRICT_EMAIL_RE = /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/;
+
 export function inviteTeamMembers({ organizationId, emails, url = `${APP_URL}/invite`, token }) {
+  emails = [...new Set(emails.map((e) => String(e?.email ?? e ?? "").trim().toLowerCase()).filter(Boolean))];
+  const bad = emails.find((e) => !STRICT_EMAIL_RE.test(e) || e.includes(".."));
+  if (bad) return Promise.reject(new Error(`"${bad}" isn't a valid email address.`));
+  if (!emails.length) return Promise.reject(new Error("Add at least one email address."));
   console.log("[api] invitation url being sent to backend:", url);
   return request(`/v1/organization/team/invitation?organizationId=${encodeURIComponent(organizationId)}`, {
     method: "POST",
@@ -1051,6 +1058,17 @@ export async function uploadFiles(files, token) {
       return { key: slots[i].key, fileType: file.type, fileName: file.name, fileSize: file.size };
     })
   );
+}
+
+/** GET /v1/organization/team?organizationId=&page=&limit= — members: { id (org-user id), userId, user, orgRole }. */
+export function getOrganizationTeam({ organizationId, page = 1, limit = 50, token }) {
+  const query = new URLSearchParams({ organizationId, page: String(page), limit: String(limit) });
+  return request(`/v1/organization/team?${query.toString()}`, { method: "GET", token });
+}
+
+/** DELETE /v1/organization/{organizationId} — body { name } (owner only). */
+export function deleteOrganization({ organizationId, name, token }) {
+  return request(`/v1/organization/${encodeURIComponent(organizationId)}`, { method: "DELETE", body: { name }, token });
 }
 
 // ---------------------------------------------------------------------------
