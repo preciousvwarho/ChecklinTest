@@ -14,11 +14,14 @@ export function getPendingPayment() {
 }
 
 export async function payWithPaystack({ organizationId, planId, interval }) {
+  console.log("[checkout] starting", { organizationId, planId, interval });
   const res = await startCheckout({
     organizationId,
     planId,
     interval,
-    callbackUrl: `${window.location.origin}/subscription`,
+    // Set VITE_PAYSTACK_CALLBACK_URL (e.g. https://your-domain.com/subscription) if the
+    // backend rejects the default, which is this site's own /subscription page.
+    callbackUrl: import.meta.env.VITE_PAYSTACK_CALLBACK_URL || `${window.location.origin}/subscription`,
     token: getAuthToken(),
   });
   const paystack = res.data?.paystack || res.paystack;
