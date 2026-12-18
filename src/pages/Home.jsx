@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { X, Plus, Search, Calendar } from "lucide-react";
 import AppShell from "../components/AppShell";
-import { getOrganizations, getProjects, getProjectMembers, addProjectMembers, createProject as apiCreateProject } from "../lib/api";
+import { getOrganizations, getProjects, getProjectMembers, addProjectMembersByUser, createProject as apiCreateProject } from "../lib/api";
 import OrgMemberPicker from "../components/OrgMemberPicker";
 import { personImage, personName } from "../lib/people";
 import { getAuthToken, pickActiveOrgRow } from "../lib/session";
@@ -171,7 +171,7 @@ export default function CheckInHome({ onOpenProject }) {
       let addFailed = "";
       if (pickedMembers.length && result.data?.id) {
         try {
-          await addProjectMembers({ organizationId, projectId: result.data.id, teamMembers: pickedMembers, token });
+          await addProjectMembersByUser({ organizationId, projectId: result.data.id, userIds: pickedMembers, token });
         } catch (err) {
           console.error("[Home] addProjectMembers failed:", err);
           addFailed = err.message || "Couldn't add the selected members.";

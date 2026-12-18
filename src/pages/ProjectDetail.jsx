@@ -23,7 +23,7 @@ import {
   getTasks,
   createTask as apiCreateTask,
   getProjectMembers,
-  addProjectMembers,
+  addProjectMembersByUser,
   getAnalyticsOverview,
   getRoleScopedAnalytics,
   inviteTeamMembers,
@@ -514,7 +514,7 @@ export default function CheckInProjectDetail({ projectId, organizationId, projec
     setAddingOrgMembers(true);
     setInviteError("");
     try {
-      await addProjectMembers({ organizationId, projectId, teamMembers: pickedOrgMembers, token });
+      await addProjectMembersByUser({ organizationId, projectId, userIds: pickedOrgMembers, token });
       const res = await getProjectMembers({ organizationId, projectId, token });
       setTeamMembers((res?.data || []).map(toTeamMember));
       setPickedOrgMembers([]);

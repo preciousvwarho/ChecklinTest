@@ -5,7 +5,7 @@ import { personName } from "../lib/people";
 
 /**
  * Checklist of the organisation's members (GET /v1/organization/team).
- * `selected` holds organisation-user ids (row.id). People in `excludeUserIds`
+ * `selected` holds account user ids (row.userId). People in `excludeUserIds`
  * (already on the project) and the signed-in user are left out.
  */
 export default function OrgMemberPicker({ organizationId, selected, onChange, excludeUserIds = [], refreshKey = 0 }) {
@@ -43,7 +43,7 @@ export default function OrgMemberPicker({ organizationId, selected, onChange, ex
     <div style={S.list}>
       {people.map((r) => (
         <label key={r.id} style={S.row}>
-          <input type="checkbox" checked={selected.includes(r.id)} onChange={() => toggle(r.id)} />
+          <input type="checkbox" checked={selected.includes(r.userId)} onChange={() => toggle(r.userId)} />
           <span style={{ minWidth: 0, flex: 1 }}>
             <span style={S.name}>{personName(r, "Unnamed")}</span>
             {r.user?.email && personName(r) !== r.user.email && <span style={S.email}>{r.user.email}</span>}

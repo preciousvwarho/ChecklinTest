@@ -1060,6 +1060,23 @@ export async function uploadFiles(files, token) {
   );
 }
 
+/**
+ * Adds organisation members (given by account userId, as the picker returns them)
+ * to a project. The API's "organization user id" is ambiguous, so if userIds are
+ * not found (404) it retries once with the organisation-membership ids.
+ */
+export async function addProjectMembersByUser({ organizationId, projectId, userIds, token }) {
+  try {
+    return await addProjectMembers({ organizationId, projectId, teamMembers: userIds, token });
+  } catch (err) {
+    if (err.status !== 404) throw err;
+    const team = await getOrganizationTeam({ organizationId, limit: 100, token });
+    const ids = (team.data || []).filter((r) => userIds.includes(r.userId)).map((r) => r.id);
+    if (!ids.length) throw err;
+    return addProjectMembers({ organizationId, projectId, teamMembers: ids, token });
+  }
+}
+
 /** GET /v1/organization/team?organizationId=&page=&limit= — members: { id (org-user id), userId, user, orgRole }. */
 export function getOrganizationTeam({ organizationId, page = 1, limit = 50, token }) {
   const query = new URLSearchParams({ organizationId, page: String(page), limit: String(limit) });
